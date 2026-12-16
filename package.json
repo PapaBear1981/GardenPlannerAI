@@ -1,0 +1,50 @@
+{
+  "name": "garden-planner-ai",
+  "version": "1.0.0",
+  "description": "A private garden designer, planting calendar and growth simulator.",
+  "scripts": {
+    "test": "node --test tests/*.test.*",
+    "dev": "node --env-file-if-exists=.env --use-env-proxy server/index.mjs --dev",
+    "build": "tsc --noEmit && vite build",
+    "start": "node --env-file-if-exists=.env server/index.mjs",
+    "preview": "node --env-file-if-exists=.env --use-env-proxy server/index.mjs",
+    "test:ui": "playwright test",
+    "format": "prettier --write src server tests vite.config.js playwright.config.js",
+    "check": "prettier --check src server tests vite.config.js playwright.config.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PapaBear1981/GardenPlannerAI.git"
+  },
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/PapaBear1981/GardenPlannerAI/issues"
+  },
+  "homepage": "https://github.com/PapaBear1981/GardenPlannerAI#readme",
+  "private": true,
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "5.3.1",
+    "@supabase/supabase-js": "2.120.1",
+    "express": "5.3.0",
+    "express-rate-limit": "8.7.6",
+    "helmet": "9.0.0",
+    "lucide-react": "1.93.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "@playwright/test": "1.66.0",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "prettier": "3.10.3",
+    "typescript": "7.0.2",
+    "vite": "8.4.4"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}
