@@ -364,3 +364,87 @@ test('a failed lookup warns before saving and lets the gardener trace a missing 
   expect(line.w).toBeGreaterThan(10)
   expect(line.d).toBeGreaterThan(10)
 })
+
+test('address search explains no results and labels road estimates before site selection', async ({
+  page,
+}) => {
+  const queries = []
+  const surveyRequests = []
+  await page.route('**/api/geocode', (r) => {
+    const { address } = r.request().postDataJSON()
+    queries.push(address)
+    return r.fulfill({
+      json: {
+        matches:
+          queries.length === 1
+            ? []
+            : [
+                {
+                  name: 'Example, TX',
+                  label: '100 Main St, Example, TX',
+                  lat: 30,
+                  lon: -95,
+                  source: 'U.S. Census',
+                  approximate: true,
+                },
+              ],
+      },
+    })
+  })
+  await page.route('**/api/survey', (r) => {
+    surveyRequests.push(r.request().postDataJSON())
+    return r.fulfill({ json: { features: [], terrain: null, coverage: { structures: true, land: true } } })
+  })
+  await page.route('**/api/aerial', (r) => r.fulfill({ status: 502, json: { error: 'Unavailable' } }))
+  await btn(page, 'My gardens').click()
+  await btn(page, 'New garden').click()
+  const input = page.getByLabel('Address', { exact: true })
+  await input.fill('999 No Road, Example, TX')
+  await input.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('No matching address')
+  await expect(page.locator('.search-results button')).toHaveCount(0)
+  await input.fill('100 Main St, Example, TX')
+  await btn(page, 'Find address').click()
+  await expect(page.getByText(/Estimated along the street/)).toBeVisible()
+  expect(surveyRequests).toHaveLength(0)
+  await btn(page, '100 Main St, Example, TX').click()
+  await expect(page.getByText(/Census estimate may be along/)).toBeVisible()
+  expect(surveyRequests).toEqual([{ lat: 30, lon: -95, span: 600 }])
+  const map = page.locator('.survey-map')
+  await map.click({ position: { x: 100, y: 100 } })
+  await btn(page, 'Zoom in on selection').click()
+  await expect.poll(() => surveyRequests.length).toBe(2)
+  expect(surveyRequests[1].span).toBe(300)
+  expect(surveyRequests[1].lat).toBeGreaterThan(30)
+  expect(surveyRequests[1].lon).toBeLessThan(-95)
+})
+
+test('device location and pasted map pins need explicit selection and bypass address search', async ({
+  page,
+  context,
+}) => {
+  let geocodes = 0,
+    lookups = 0
+  await page.route('**/api/geocode', (r) => {
+    geocodes++
+    return r.abort()
+  })
+  await page.route('**/api/survey', (r) => {
+    lookups++
+    return r.fulfill({ json: { features: [], terrain: null, coverage: { structures: true, land: true } } })
+  })
+  await context.grantPermissions(['geolocation'])
+  await context.setGeolocation({ latitude: 51.5021, longitude: -0.1421, accuracy: 10 })
+  await btn(page, 'My gardens').click()
+  await btn(page, 'New garden').click()
+  await btn(page, 'Use my location').click()
+  await expect(page.getByText(/Current location \(within/)).toBeVisible()
+  expect(lookups).toBe(0)
+  const input = page.getByLabel('Address', { exact: true })
+  await input.fill('https://maps.google.com/?q=51.5021%2C-0.1421')
+  await input.press('Enter')
+  await btn(page, '51.5021, -0.1421').click()
+  await expect(page.locator('.site-summary')).toBeVisible()
+  expect(geocodes).toBe(0)
+  expect(lookups).toBe(1)
+})

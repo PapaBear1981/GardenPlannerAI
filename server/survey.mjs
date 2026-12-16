@@ -44,7 +44,7 @@ async function archives() {
       return releases.slice(0, 2).map((version) => {
         const source = (theme) =>
           new PMTiles(new TileSource(archiveRoot + 'tiles/' + version + '/' + theme + '.pmtiles'))
-        return { buildings: source('buildings'), base: source('base') }
+        return { buildings: source('buildings'), base: source('base'), addresses: source('addresses') }
       })
     })().catch((error) => {
       bundle = undefined
@@ -74,11 +74,71 @@ function intersecting(space, buffer = 0) {
 const overlaps = ([x0, y0, x1, y1]) => x1 >= 0 && y1 >= 0 && x0 <= 1 && y0 <= 1
 const limit = (n, low, high) => Math.max(low, Math.min(high, n))
 
-export function decodeFeatures(data, space, coords, source = 'Overture') {
+function vectorTile(data) {
   const bytes = new Uint8Array(data)
-  const tile = new VectorTile(
+  return new VectorTile(
     new PbfReader(bytes[0] === 31 ? gunzipSync(bytes, { maxOutputLength: 32000000 }) : bytes),
   )
+}
+
+// Query only the tile containing the best available street or address
+// estimate. Match the number locally, never send the search to tile storage.
+export async function addressPoints(anchor, number) {
+  const signal = timeout(3000)
+  const [{ addresses }] = await archives()
+  const z = (await addresses.getHeader()).maxZoom
+  const { x, y } = tileSpace({ ...anchor, span: 0 }, z)
+  const i = Math.floor(x),
+    j = Math.floor(y)
+  const raw = await addresses.getZxy(z, i, j, signal)
+  if (!raw) return []
+  const layer = vectorTile(raw.data).layers.address
+  if (!layer || layer.length > 120000) return []
+  const points = []
+  const maxDistance = anchor.source === 'U.S. Census' ? 200 : 1800
+  for (let k = 0; k < layer.length; k++) {
+    const feature = layer.feature(k)
+    const { number: house, street, postcode, postal_city: city, country } = feature.properties
+    if (!street || String(house).toLowerCase() !== number.toLowerCase() || feature.type !== 1) continue
+    const [lon, lat] = feature.toGeoJSON(i, j, z).geometry.coordinates
+    const distance = 111320 * Math.hypot(lat - anchor.lat, (lon - anchor.lon) * Math.cos(anchor.lat * rad))
+    if (!(distance <= maxDistance)) continue
+    let state = anchor.state,
+      place = city || anchor.place
+    // US address_levels carry the state and municipality, which can
+    // differ from the postal city or the nearby street used as a seed.
+    if (country === 'US' && feature.properties.address_levels) {
+      try {
+        const levels = JSON.parse(feature.properties.address_levels)
+        state = levels[0]?.value || state
+        place = levels[1]?.value || place
+      } catch {
+        continue
+      }
+    }
+    const label = [house + ' ' + street, place, state, postcode, country].filter(Boolean).join(', ')
+    points.push({
+      distance,
+      street,
+      number: house,
+      lat,
+      lon,
+      label,
+      name: anchor.name,
+      place,
+      postalCity: city,
+      state,
+      country,
+      postcode,
+      source: 'Overture Maps',
+      approximate: false,
+    })
+  }
+  return points.sort((a, b) => a.distance - b.distance)
+}
+
+export function decodeFeatures(data, space, coords, source = 'Overture') {
+  const tile = vectorTile(data)
   const picked = []
   for (const [name, layer] of Object.entries(tile.layers)) {
     if (!['MSBFLow', 'MSBFP', 'building', 'land', 'infrastructure', 'water'].includes(name)) continue

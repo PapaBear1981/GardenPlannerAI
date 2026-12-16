@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ServiceError } from './ai.mjs'
 import { loadSurvey } from './survey.mjs'
+import { geocode } from './geocode.mjs'
 
 export function lastFrost(daily, south) {
   const seasons = new Map()
@@ -23,37 +24,7 @@ export function siteRoutes(route, getJSON, coords) {
   route(
     'geocode',
     z.object({ address: z.string().trim().min(3).max(280) }),
-    async ({ address }) => {
-      const params = new URLSearchParams({ q: address, limit: '5', lang: 'en' })
-      const results = await getJSON('https://photon.komoot.io/api/?' + params)
-      const matches = results.features.map(
-        ({
-          geometry: {
-            coordinates: [lon, lat],
-          },
-          properties: p,
-        }) => ({
-          lat,
-          lon,
-          approximate: !p.housenumber && !['house', 'building'].includes(p.type),
-          label: [p.housenumber, p.street, p.name, p.city, p.state, p.country].filter(Boolean).join(' '),
-          name:
-            [
-              p.city ||
-                p.town ||
-                p.village ||
-                (['city', 'town', 'village'].includes(p.type) ? p.name : '') ||
-                p.county ||
-                p.state,
-              p.countrycode,
-            ]
-              .filter(Boolean)
-              .join(', ') || 'Garden site',
-        }),
-      )
-      if (!matches.length) throw new ServiceError('No matching location. Try a nearby town or coordinates.')
-      return { matches }
-    },
+    ({ address }) => geocode(address, getJSON),
     'Address search unavailable. Try latitude and longitude instead.',
   )
   route(

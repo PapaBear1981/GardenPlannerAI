@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   MapPin,
+  LocateFixed,
   Search,
   Sparkles,
   Upload,
@@ -27,9 +28,9 @@ import {
   type Boundary,
 } from './land'
 import { photos, toJpeg } from './reference'
+import { readPin, searchHint, type Match } from './address'
 
 type Feature = Boundary & { type: string; endpoints?: [[number, number], [number, number]] }
-type Match = Site & { label: string; approximate?: boolean }
 const kinds = ['house', 'fence', 'shed', 'canopy', 'bed', 'plot', 'path', 'gravel', 'pond', 'rose', 'trellis']
 const nameOf = (id: string) => fixtures.find((f) => f.id === id)!.name
 const middle = { x: 0.5, y: 0.5 }
@@ -98,6 +99,7 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
   const [draft, setDraft] = useState(() => (creating ? blank('Garden ' + (ws.gardens.length + 1)) : g))
   const [address, setAddress] = useState(''),
     [matches, setMatches] = useState<Match[]>([])
+  const [searchError, setSearchError] = useState('')
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(''),
     [climate, setClimate] = useState('')
@@ -118,7 +120,7 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
     [kind, setKind] = useState('house'),
     [result, setResult] = useState('')
   const [preciseSize, setPreciseSize] = useState(false),
-    [approximate, setApproximate] = useState(false)
+    [approximate, setApproximate] = useState('')
   const [skip, setSkip] = useState(false)
   const w = draft.width,
     d = draft.depth
@@ -134,12 +136,17 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
   useEffect(() => {
     if (staged) preview.current?.scrollIntoView({ block: 'start' })
   }, [staged, detail])
-  const matchNeeded = !!address.trim()
+  const matchNeeded = !!address.trim() || matches.length > 0
+  const searchArea = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (matches.length || searchError) searchArea.current?.scrollIntoView({ block: 'nearest' })
+  }, [matches, searchError])
   const clear = () => {
     lookup.current = null
     setFetching(false)
     setAugmenting(false)
-    setApproximate(false)
+    setApproximate('')
+    setSearchError('')
     setTracing(false)
     setPhoto('')
     setSource('')
@@ -167,27 +174,72 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
   function search() {
     run('Finding address…', async () => {
       setMatches([])
-      const parts = address.trim().split(/\s*,\s*/)
-      const [lat, lon] = parts.map(Number)
-      if (parts.length === 2 && parts.every(Boolean) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
-        setMatches([{ lat, lon, name: 'Garden site', label: address }])
-      } else {
+      setSearchError('')
+      try {
+        const point = readPin(address)
+        if (point) {
+          setMatches([point])
+          return
+        }
+        if (address.trim().length < 3) throw Error('Enter an address with a city and state or ZIP code.')
+        if (address.trim().length > 280) throw Error('Shorten the address or paste latitude and longitude.')
         const data = await request<{ matches: Match[] }>('geocode', { address })
+        if (!data.matches.length)
+          throw Error(
+            'No matching address found. Check the street number, city, state and ZIP code, or paste coordinates from a map pin.',
+          )
         setMatches(data.matches)
+      } catch (e) {
+        setSearchError(errorText(e))
       }
     })
   }
-  function loadSite({ lat, lon, name }: Site, approx = false) {
+  function locateDevice() {
+    run('Finding your location…', async () => {
+      setMatches([])
+      setSearchError('')
+      try {
+        const { coords } = await new Promise<GeolocationPosition>((resolve, reject) =>
+          navigator.geolocation.getCurrentPosition(resolve, reject, {
+            enableHighAccuracy: true,
+            timeout: 10000,
+            maximumAge: 0,
+          }),
+        )
+        const feet = Math.ceil(coords.accuracy / 0.3048)
+        setAddress('')
+        setMatches([
+          {
+            lat: coords.latitude,
+            lon: coords.longitude,
+            name: 'Garden site',
+            source: 'Device',
+            label: 'Current location (within about ' + feet + ' ft)',
+            approximate: feet > 50,
+          },
+        ])
+      } catch {
+        setSearchError(
+          'Your device could not share a location. Enter an address or paste coordinates from a map pin.',
+        )
+      }
+    })
+  }
+  function loadSite({ lat, lon, name }: Site, estimate = '', requestedSpan = 0) {
     const expand = !preciseSize && !draft.map && w === 24 && d === 18
     const width = expand ? 110 : w,
       depth = expand ? 150 : d
-    const size = Math.min(1200, Math.max(300, Math.ceil(Math.max(width, depth) * 1.8)))
+    const initialSpan = estimate === 'U.S. Census' ? 600 : estimate ? 900 : 300
+    const size = Math.min(
+      1200,
+      Math.max(requestedSpan || initialSpan, Math.ceil(Math.max(width, depth) * 1.8)),
+    )
     clear()
     setSpan(size)
     setClimate('')
     setAddress('')
     setMatches([])
-    setApproximate(approx)
+    setApproximate(estimate)
     setDraft({ ...draft, width, depth, site: { lat, lon, name } })
     run('Mapping buildings, fences and terrain…', async () => {
       const args = { lat, lon, span: size }
@@ -354,6 +406,7 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
     })
   }
   const tooLarge = (survey || source) && (w > span || d > span)
+  const canZoomIn = span > Math.max(300, Math.ceil(Math.max(w, d) * 1.8))
   const hasHouse = items.filter((i) => i.type === 'house').length
   const hasFence = items.filter((i) => i.type === 'fence').length
   const invalidSize = !!tooLarge || w < 4 || d < 4 || w > 600 || d > 600
@@ -408,13 +461,14 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
         )}
         <div className="row">
           <input
-            placeholder="Address, city or latitude, longitude"
+            placeholder="Street address, city, state and ZIP"
             aria-label="Address"
             autoComplete="off"
-            maxLength={280}
+            maxLength={2048}
             value={address}
             onChange={(e) => {
               setAddress(e.target.value)
+              setSearchError('')
               setMatches([])
               setError('')
             }}
@@ -435,23 +489,67 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
             <Search size={18} />
           </button>
         </div>
-        {matches.length > 0 && (
-          <div className="list">
-            <small>Choose a location to load the site.</small>
-            {matches.map((m, k) => (
-              <button className="left" key={k} type="button" onClick={() => loadSite(m, m.approximate)}>
-                <MapPin size={15} />
-                {m.label}
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="address-options">
+          {navigator.geolocation && (
+            <button type="button" className="text" onClick={locateDevice}>
+              <LocateFixed size={15} />
+              Use my location
+            </button>
+          )}
+          <details>
+            <summary>Use a map pin</summary>
+            <small>
+              In Google Maps, right-click the yard and click the coordinates to copy them. On a phone, press
+              and hold the yard to drop a pin. Paste latitude, longitude into the address box.
+            </small>
+          </details>
+        </div>
+        <div ref={searchArea} className="search-results" aria-live="polite">
+          {searchError && <p role="alert">{searchError}</p>}
+          {matches.length > 0 && (
+            <div className="list">
+              <div className="row">
+                <small>Choose a location to load the site.</small>
+                <button
+                  type="button"
+                  className="text"
+                  onClick={() => {
+                    setAddress('')
+                    setMatches([])
+                    setError('')
+                  }}
+                >
+                  Clear search
+                </button>
+              </div>
+              {matches.map((m, k) => (
+                <button
+                  className="left"
+                  aria-label={m.label}
+                  key={k}
+                  type="button"
+                  onClick={() => loadSite(m, m.approximate ? m.source || 'Area' : '')}
+                >
+                  <MapPin size={16} />
+                  <span>
+                    <strong>{m.label}</strong>
+                    <small>{searchHint(m)}</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <small>
           Search uses Photon and ©{' '}
           <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
             OpenStreetMap
           </a>
-          . Selecting a result checks public map tiles, U.S. imagery where available and elevation.{' '}
+          . Missing U.S. addresses are checked with the{' '}
+          <a href="https://geocoding.geo.census.gov/" target="_blank" rel="noreferrer">
+            U.S. Census
+          </a>
+          . Selecting a result loads map data and available imagery.{' '}
           {user ? 'Location syncs privately.' : 'Exact coordinates last until reload.'}
         </small>
         {(draft.map || survey) && (
@@ -534,8 +632,12 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
             </div>
             {approximate && (
               <div className="warning">
-                This result may be a street or place center. Check the outline or enter a more precise
-                location.
+                {approximate === 'U.S. Census'
+                  ? 'The Census estimate may be along the road.'
+                  : approximate === 'Device'
+                    ? 'Your device reported an approximate location.'
+                    : 'Only the street or area was located.'}{' '}
+                Click the map to center the outline on your yard before saving.
               </div>
             )}
             <div
@@ -616,6 +718,28 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
                 lines may differ.
               </p>
             )}
+            {!detail && draft.site && survey && !invalidSize && (
+              <div className="row">
+                {canZoomIn && (
+                  <button
+                    type="button"
+                    className="text"
+                    onClick={() => loadSite(centered(draft.site!, area, span), approximate, 300)}
+                  >
+                    Zoom in on selection
+                  </button>
+                )}
+                {span < 1200 && (
+                  <button
+                    type="button"
+                    className="text"
+                    onClick={() => loadSite(centered(draft.site!, area, span), approximate, span * 2)}
+                  >
+                    Show wider area
+                  </button>
+                )}
+              </div>
+            )}
             {fetching && <small>Checking aerial coverage…</small>}
             {survey && (!hasHouse || !hasFence) && (
               <small>
@@ -627,7 +751,11 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
             {survey && (!survey.coverage.structures || !survey.coverage.land) && (
               <small>
                 Some map layers were unavailable.{' '}
-                <button className="text" type="button" onClick={() => loadSite(draft.site!)}>
+                <button
+                  className="text"
+                  type="button"
+                  onClick={() => loadSite(draft.site!, approximate, span)}
+                >
                   Retry map lookup
                 </button>
               </small>

@@ -2168,3 +2168,43 @@ th {
     bottom: 182px;
   }
 }
+.address-options {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-top: -4px;
+  flex-wrap: wrap;
+}
+.address-options .text {
+  flex-shrink: 0;
+}
+.address-options summary {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.address-options details[open] {
+  flex-basis: 100%;
+}
+.address-options details small {
+  padding-top: 6px;
+}
+.search-results:empty {
+  display: none;
+}
+.search-results {
+  scroll-margin: 14px 0 100px;
+}
+.search-results .left {
+  border: 1px solid var(--line);
+  line-height: 1.35;
+}
+.search-results .left small {
+  margin-top: 3px;
+  color: #52675a;
+}
+.search-results .left svg {
+  color: var(--green);
+}
