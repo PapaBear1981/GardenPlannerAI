@@ -3,6 +3,7 @@ import { Send, Settings, Sparkles, Search, Plus } from 'lucide-react'
 import { categories, crops, round } from './model'
 import type { Plant } from './model'
 import type { PanelProps, Message } from './Panels'
+import { elevation, range, vertices } from './land'
 import { localAnswer, sunlight } from './growing'
 import { errorText, request } from './client'
 import { Art } from './Library'
@@ -36,6 +37,8 @@ export function Chat({ g, day, plants, item, ai, open, messages, setMessages, we
           width: round(i.w),
           depth: round(i.d),
           height: round(i.h),
+          groundFt: g.map?.terrain ? round(elevation(g, i.x, i.y)) : undefined,
+          endpoints: i.shape && i.type === 'fence' ? vertices(i).map((p) => p.map(round)) : undefined,
           planted: i.date,
           selected: i.id === item?.id || undefined,
           sunHours: i.date ? (i.shade ?? sunlight(g, i, day)) : undefined,
@@ -43,6 +46,7 @@ export function Chat({ g, day, plants, item, ai, open, messages, setMessages, we
         const context = JSON.stringify({
           units: 'feet, degrees F, inches of rain',
           simulationDate: day,
+          estimatedReliefFt: g.map?.terrain ? range(g.map.terrain) : undefined,
           width: g.width,
           depth: g.depth,
           hemisphere: (g.site?.lat ?? 40) < 0 ? 'south' : 'north',

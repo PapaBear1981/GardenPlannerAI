@@ -1,3 +1,4 @@
+import { elevation, intersectsItem, rayHeight, vertices } from './land.ts'
 import { bedAt, clamp, delta, pretty, plantingDate, round } from './model.ts'
 import type { Plant, Garden, Item, Point } from './model.ts'
 
@@ -27,15 +28,18 @@ export function stage(p: Plant, date: string, day: string) {
   return { progress, name }
 }
 // Sample the solar path every half hour. X runs east, Y south. Obstacles
-// are rectangular footprints, and tree crowns are raised ellipsoids.
+// follow the measured outlines. Tree crowns are raised ellipsoids.
 export function sunlight(g: Garden, point: Point, day: string) {
   const rad = Math.PI / 180,
     lat = (g.site?.lat ?? 40) * rad
   const decl = 23.44 * rad * Math.sin((2 * Math.PI * (delta(day, day.slice(0, 4) + '-01-01') - 80)) / 365.25)
   const bed = bedAt(g.items, point)
-  const blocks = g.items.filter(
-    (i) => i !== bed && i.h > 0.4 && !i.date && !['can', 'daisies', 'trellis', 'arch'].includes(i.type),
-  )
+  const blocks = g.items
+    .filter(
+      (i) => i !== bed && i.h > 0.4 && !i.date && !['can', 'daisies', 'trellis', 'arch'].includes(i.type),
+    )
+    .map((b) => ({ b, base: elevation(g, b.x, b.y), outline: b.shape ? vertices(b) : undefined }))
+  const origin = elevation(g, point.x, point.y) + (bed?.h ?? 0)
   let hours = 0
   for (let time = -11.75; time < 12; time += 0.5) {
     const t = time * 15 * rad
@@ -43,8 +47,10 @@ export function sunlight(g: Garden, point: Point, day: string) {
     if (z <= 0) continue
     const x = (-Math.cos(decl) * Math.sin(t)) / z || 1e-8
     const y = (Math.sin(lat) * Math.cos(decl) * Math.cos(t) - Math.cos(lat) * Math.sin(decl)) / z || 1e-8
-    const shaded = blocks.some((b) => {
-      if (b.type === 'tree') {
+    const shaded = blocks.some(({ b, base, outline }) => {
+      const top = b.h + base - origin
+      if (top <= 0) return false
+      if (b.type === 'tree' || b.type === 'canopy') {
         // Ray/ellipsoid intersection. The lower trunk is open below the crown.
         const h = b.h * 0.36
         const dx = (2 * x) / b.w,
@@ -52,7 +58,7 @@ export function sunlight(g: Garden, point: Point, day: string) {
           dz = 1 / h
         const px = (2 * (point.x - b.x)) / b.w,
           py = (2 * (point.y - b.y)) / b.d,
-          pz = ((bed?.h ?? 0) - b.h * 0.64) / h
+          pz = (origin - base - b.h * 0.64) / h
         const t = Math.max(0, -(px * dx + py * dy + pz * dz) / (dx * dx + dy * dy + dz * dz))
         return (px + t * dx) ** 2 + (py + t * dy) ** 2 + (pz + t * dz) ** 2 < 1
       }
@@ -61,8 +67,8 @@ export function sunlight(g: Garden, point: Point, day: string) {
       const d = (b.y - b.d / 2 - point.y) / y,
         e = (b.y + b.d / 2 - point.y) / y
       return (
-        Math.max(0, Math.min(a, c), Math.min(d, e)) <
-        Math.min(b.h - (bed?.h ?? 0), Math.max(a, c), Math.max(d, e))
+        Math.max(0, Math.min(a, c), Math.min(d, e)) < Math.min(top, Math.max(a, c), Math.max(d, e)) &&
+        (!outline || rayHeight(outline, point, x, y) < top)
       )
     })
     if (!shaded) hours += 0.5
@@ -104,6 +110,13 @@ export function placement(g: Garden, i: Item, p: Plant, day: string) {
     (b) => b.date && i.id !== b.id && Math.hypot(i.x - b.x, i.y - b.y) + 0.01 < (b.w + p.spacing / 12) / 2,
   )
   const notices: string[] = []
+  if (
+    g.items.some(
+      (b) =>
+        ['house', 'fence', 'shed', 'pond'].includes(b.type) && intersectsItem(b, i.x, i.y, p.spacing / 24),
+    )
+  )
+    notices.push('This plant overlaps a structure or water. Move it to clear ground.')
   if (near)
     notices.push(
       'Crowded here. Leave ' +
@@ -222,8 +235,7 @@ export function bestSpot(g: Garden, p: Plant, day: string) {
   const consider = (x: number, y: number) => {
     const site = { x: round(x), y: round(y) }
     if (other.some((i) => Math.hypot(i.x - site.x, i.y - site.y) < radius + i.w / 2 - 0.01)) return
-    if (obstacles.some((i) => Math.abs(i.x - x) < i.w / 2 + radius && Math.abs(i.y - y) < i.d / 2 + radius))
-      return
+    if (obstacles.some((i) => intersectsItem(i, x, y, radius))) return
     const bed = bedAt(g.items, site)
     if (
       bed &&

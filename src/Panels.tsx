@@ -651,6 +651,13 @@ function Editor(p: PanelProps & { item: Item; definition: CatalogItem }) {
           p.setNotice('Dimensions and position updated')
         }}
       >
+        {i.source && (
+          <small>
+            {i.source === 'Traced' ? 'Hand-traced' : i.source + ' estimate'} · Check dimensions and height
+            against your site.{' '}
+            {i.shape ? 'Width and depth describe the east–west and north–south extents.' : ''}
+          </small>
+        )}
         {plant ? <h3>Position</h3> : <h3>Dimensions and position</h3>}
         <div className="fields">
           {!plant && (

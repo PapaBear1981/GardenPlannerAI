@@ -3,6 +3,8 @@ import type { PointerEvent as ReactPointer } from 'react'
 import {
   ChevronDown,
   MapPin,
+  Mountain,
+  Image as Picture,
   Maximize,
   Minus,
   Plus,
@@ -20,9 +22,13 @@ import {
   Check,
 } from 'lucide-react'
 import { bestSpot } from './growing'
-import { loaded, projection, render } from './drawing'
+import { loaded, render } from './drawing'
+import { projection } from './camera'
+import { photos, toJpeg } from './reference'
+import { request } from './client'
+import { frame, range, elevation, contourInterval } from './land'
 import type { Hit } from './drawing'
-import type { CatalogItem, Garden, Item, Point, Plant } from './model'
+import type { CatalogItem, Garden, Item, Point, Plant, SiteMap } from './model'
 import { bedAt, clamp, locate, makeItem, round, updateItem } from './model'
 
 type Props = {
@@ -77,6 +83,44 @@ export function World({
     [ready, setReady] = useState(false)
   const [ghost, setGhost] = useState<Item>(),
     [draft, setDraft] = useState<Garden>()
+  const [contours, setContours] = useState(false)
+  const [showPhoto, setShowPhoto] = useState(true)
+  const [reference, setReference] = useState<{ map: SiteMap; image: HTMLImageElement }>()
+  const image = reference && reference.map === g.map ? reference.image : undefined
+  const terrain = g.map?.terrain
+  const relief = terrain ? range(terrain) : 0
+  const attribution = [
+    g.items.some((i) => i.source === 'Overture') ? 'Overture Maps / OSM' : '',
+    g.items.some((i) => i.source === 'Microsoft') ? 'Microsoft' : '',
+    image && showPhoto && g.map?.aerial ? 'USGS / USDA' : '',
+    terrain?.source,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  useEffect(() => {
+    const map = g.map
+    if (!map) return
+    let live = true
+    async function restore(m: SiteMap) {
+      let src = await photos.get(m)
+      if (!src && m.aerial && g.site && live && !photos.has(m)) {
+        const span = Math.max(40, m.width, m.depth)
+        const data = await request<{ photo: string }>('aerial', { lat: g.site.lat, lon: g.site.lon, span })
+        src = await toJpeg(data.photo, frame({ x: 0.5, y: 0.5 }, m.width, m.depth, span))
+        photos.set(m, src)
+      }
+      if (!src || !live) return
+      const img = new Image()
+      img.src = src
+      await img.decode()
+      if (live) setReference({ map: m, image: img })
+    }
+    // A saved site still has its terrain and structures if imagery is offline.
+    restore(map).catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [g.map, g.site])
   const [measure, setMeasure] = useState<Point[]>([])
   const [suggested, setSuggested] = useState<ReturnType<typeof bestSpot> | null>()
   function suggest() {
@@ -89,7 +133,7 @@ export function World({
   const drag = useRef<
     { start: Point; origin: Point; item?: Item; moved: boolean; pan: boolean; latest?: Garden } | undefined
   >(undefined)
-  const v = { ...size, flat, zoom, pan, grid, light }
+  const v = { ...size, flat, zoom, pan, grid, light, contours }
   const { s, ox, oy, project, unproject } = projection(g, v)
   const fit = () => {
     setZoom(1)
@@ -113,7 +157,10 @@ export function World({
     fit()
     setMeasure([])
     setGhost(undefined)
-  }, [g.id])
+    setShowPhoto(true)
+    setContours(false)
+    if (g.map) setFlat(false)
+  }, [g.id, g.map])
   useEffect(() => {
     setGhost(undefined)
     setSuggested(undefined)
@@ -144,7 +191,7 @@ export function World({
     if (el.height !== Math.round(size.h * dpr)) el.height = Math.round(size.h * dpr)
     const c = el.getContext('2d')!
     c.setTransform(dpr, 0, 0, dpr, 0, 0)
-    hits.current = render(c, draft ?? g, v, plants, day, selected, ghost)
+    hits.current = render(c, draft ?? g, v, plants, day, selected, ghost, showPhoto ? image : undefined)
     if (tool === 'ruler' && measure.length) {
       c.strokeStyle = '#13583c'
       c.fillStyle = '#13583c'
@@ -162,7 +209,26 @@ export function World({
         c.fill()
       }
     }
-  }, [g, plants, day, selected, draft, size, flat, zoom, pan, grid, light, ready, ghost, measure, tool])
+  }, [
+    g,
+    plants,
+    day,
+    selected,
+    draft,
+    size,
+    flat,
+    zoom,
+    pan,
+    grid,
+    light,
+    ready,
+    ghost,
+    measure,
+    tool,
+    contours,
+    image,
+    showPhoto,
+  ])
   function local(e: { clientX: number; clientY: number }) {
     const { left, top } = canvas.current!.getBoundingClientRect()
     return { x: e.clientX - left, y: e.clientY - top }
@@ -243,11 +309,27 @@ export function World({
     setTool(t)
     setMeasure([])
   }
-  const zoomBy = (factor: number) => setZoom((z) => clamp(round(z * factor), 0.4, 4))
+  const maxZoom = g.map ? 20 : 4
+  const zoomBy = (factor: number, p?: Point) => {
+    const next = clamp(round(zoom * factor), 0.4, maxZoom)
+    if (p) {
+      const x = p.x - size.w / 2,
+        y = p.y - size.h / 2
+      setPan({ x: x - ((x - pan.x) * next) / zoom, y: y - ((y - pan.y) * next) / zoom })
+    }
+    setZoom(next)
+  }
   const measureText =
     measure.length === 2
       ? round(Math.hypot(measure[0].x - measure[1].x, measure[0].y - measure[1].y)) +
-        ' ft · Select two more points'
+        ' ft' +
+        (terrain
+          ? ' · ' +
+            round(
+              Math.abs(elevation(g, measure[0].x, measure[0].y) - elevation(g, measure[1].x, measure[1].y)),
+            ) +
+            ' ft elevation change'
+          : ' · Select two more points')
       : measure.length
         ? 'Select the end point'
         : 'Select the start point'
@@ -268,7 +350,7 @@ export function World({
           onPointerLeave={() => {
             if (!suggested) setGhost(undefined)
           }}
-          onWheel={(e) => zoomBy(Math.exp(-clamp(e.deltaY, -100, 100) * 0.0015))}
+          onWheel={(e) => zoomBy(Math.exp(-clamp(e.deltaY, -100, 100) * 0.0015), local(e))}
           onDragOver={(e) => {
             if (dragRef.current) {
               e.preventDefault()
@@ -305,7 +387,7 @@ export function World({
             onClick={() => open('site')}
           >
             <MapPin size={15} />
-            {g.site?.name || 'Set location'}
+            {g.site?.name || (g.map ? 'Mapped garden' : 'Set location')}
             <b /> {g.width} × {g.depth} ft
           </button>
         </div>
@@ -431,7 +513,7 @@ export function World({
           <button title="Reset zoom" onClick={fit}>
             {Math.round(zoom * 100)}%
           </button>
-          <button onClick={() => zoomBy(1.25)} title="Zoom in" disabled={zoom >= 4}>
+          <button onClick={() => zoomBy(1.25)} title="Zoom in" disabled={zoom >= maxZoom}>
             <Plus />
           </button>
           <i />
@@ -440,6 +522,50 @@ export function World({
           </button>
         </div>
       </div>
+      {g.map && (
+        <div className="site-layers">
+          {(terrain || image) && (
+            <div className="floating">
+              {image && (
+                <button
+                  aria-pressed={showPhoto}
+                  onClick={() => setShowPhoto(!showPhoto)}
+                  title="Show image on the ground"
+                >
+                  <Picture size={16} />
+                  {g.map.aerial ? 'Aerial' : 'Plan'}
+                </button>
+              )}
+              {terrain && (
+                <button
+                  aria-pressed={contours}
+                  onClick={() => setContours(!contours)}
+                  title={
+                    terrain.source +
+                    ' · ' +
+                    relief +
+                    ' ft elevation change. Toggle contour lines every ' +
+                    contourInterval(relief) +
+                    ' ft.'
+                  }
+                >
+                  <Mountain size={16} />
+                  {contours ? contourInterval(relief) + ' ft contours' : relief + ' ft relief'}
+                </button>
+              )}
+            </div>
+          )}
+          <button className="credit" title="View site details" onClick={() => open('site')}>
+            {attribution ? '© ' + attribution : 'Site details'}
+          </button>
+        </div>
+      )}
+      {!g.map && !g.items.length && (
+        <button className="floating map-trigger" onClick={() => open('site')}>
+          <MapPin size={16} />
+          Map this garden
+        </button>
+      )}
       <button className="ask" onClick={() => open('chat')}>
         <Sparkles size={21} /> Ask AI
       </button>

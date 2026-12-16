@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { ServiceError } from './ai.mjs'
+import { loadSurvey } from './survey.mjs'
 
 export function lastFrost(daily, south) {
   const seasons = new Map()
@@ -13,6 +14,12 @@ export function lastFrost(daily, south) {
   return { date: dates[Math.floor(dates.length * 0.75)] ?? null, count: dates.length }
 }
 export function siteRoutes(route, getJSON, coords) {
+  route(
+    'survey',
+    coords.extend({ span: z.number().min(40).max(1200) }),
+    loadSurvey,
+    'Could not load site data. Please try again.',
+  )
   route(
     'geocode',
     z.object({ address: z.string().trim().min(3).max(280) }),
@@ -28,6 +35,7 @@ export function siteRoutes(route, getJSON, coords) {
         }) => ({
           lat,
           lon,
+          approximate: !p.housenumber && !['house', 'building'].includes(p.type),
           label: [p.housenumber, p.street, p.name, p.city, p.state, p.country].filter(Boolean).join(' '),
           name:
             [
@@ -88,7 +96,7 @@ export function siteRoutes(route, getJSON, coords) {
       const image = await fetch(
         'https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage?' +
           params,
-        { signal: AbortSignal.timeout(20000) },
+        { signal: AbortSignal.timeout(10500) },
       )
       if (!image.ok || !image.headers.get('content-type')?.startsWith('image/jpeg')) throw Error()
       return { photo: 'data:image/jpeg;base64,' + Buffer.from(await image.arrayBuffer()).toString('base64') }

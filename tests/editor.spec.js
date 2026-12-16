@@ -111,9 +111,13 @@ test('user keys stay out of local storage and chat context omits addresses and c
   expect(request.context).not.toMatch(/Portland|45\.52|-122\.68/)
   await title(page, 'Close').click()
   await title(page, 'Edit location and garden dimensions').click()
+  await page.route('**/api/survey', (r) =>
+    r.fulfill({ json: { features: [], coverage: { structures: true, land: true }, terrain: null } }),
+  )
   await page.getByLabel('Address', { exact: true }).fill('10.1234, 20.1234')
   await title(page, 'Search address').click()
   await btn(page, '10.1234, 20.1234').click()
+  await page.getByLabel('Continue without structures').check()
   await btn(page, 'Save garden').click()
   await expect.poll(async () => !!(await workspace(page))).toBe(true)
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toMatch(/10\.1234|20\.1234|mock-key/)
@@ -143,7 +147,7 @@ test('trace an aerial and review detected obstacles before saving', async ({ pag
   await btn(page, 'Save garden and add 2 features').click()
   await expect
     .poll(async () => (await workspace(page))?.gardens[0].items.slice(-2).map((i) => i.type))
-    .toEqual(['tree', 'house'])
+    .toEqual(['canopy', 'house'])
 })
 test('light overlay, drag and zoom work in the example', async ({ page }) => {
   await title(page, 'Sunlight estimates').click()
@@ -233,4 +237,130 @@ test('Supabase client signs in, writes a versioned private workspace and signs o
   await title(page, 'Settings').click()
   await btn(page, 'Sign out').click()
   await expect(btn(page, 'Sign in')).toBeVisible()
+})
+
+test('a new address automatically creates an editable, scaled site that survives reload', async ({
+  page,
+}) => {
+  const site = { name: 'Springfield', label: '123 Example Street', lat: 39.72345, lon: -89.634567 }
+  const survey = {
+    coverage: { land: true, structures: true },
+    features: [
+      {
+        type: 'house',
+        source: 'Overture',
+        h: 16,
+        pts: [
+          [0.4, 0.4],
+          [0.6, 0.4],
+          [0.6, 0.5],
+          [0.51, 0.5],
+          [0.51, 0.6],
+          [0.4, 0.6],
+        ],
+      },
+      {
+        type: 'fence',
+        source: 'Overture',
+        h: 5,
+        pts: [
+          [0.37, 0.3],
+          [0.66, 0.7],
+        ],
+      },
+      { type: 'canopy', source: 'Overture', h: 18, pts: [[0.96, 0.25]] },
+    ],
+    terrain: { source: 'USGS 3DEP', size: 2, feet: [0, 0, 12, 12] },
+  }
+  let args, releaseMap
+  const waitForMap = new Promise((resolve) => {
+    releaseMap = resolve
+  })
+  await page.route('**/api/geocode', (r) => r.fulfill({ json: { matches: [site] } }))
+  await page.route('**/api/survey', async (r) => {
+    args = r.request().postDataJSON()
+    await waitForMap
+    return r.fulfill({ json: survey })
+  })
+  const png = await page.locator('canvas').screenshot()
+  await page.route('**/api/aerial', (r) =>
+    r.fulfill({ json: { photo: 'data:image/png;base64,' + png.toString('base64') } }),
+  )
+  await btn(page, 'My gardens').click()
+  await btn(page, 'New garden').click()
+  await page.getByLabel('Garden name').fill('Orchard')
+  await page.getByLabel('Address', { exact: true }).fill(site.label)
+  await btn(page, 'Find address').click()
+  const aerial = page.waitForResponse('**/api/aerial')
+  await btn(page, site.label).click()
+  await aerial
+  await expect(page.getByText(/Mapping buildings/)).toBeVisible()
+  await expect(page.locator('.site-summary')).toHaveCount(0)
+  releaseMap()
+  await expect(btn(page, 'Use selected area')).toBeVisible()
+  expect(args).toEqual({ lat: site.lat, lon: site.lon, span: 300 })
+  await expect(page.locator('.site-summary')).toContainText('6.0 ft relief')
+  await btn(page, 'Create garden and add 2 features').click()
+  await expect.poll(async () => (await workspace(page))?.gardens?.[1]?.items.length).toBe(2)
+  const g = (await workspace(page)).gardens[1]
+  expect([g.width, g.depth]).toEqual([110, 150])
+  expect(g.map.terrain.feet).toHaveLength(289)
+  expect(g.items[0]).toMatchObject({ type: 'house', x: 55, y: 75, w: 60, d: 60, h: 16 })
+  expect(g.items[0].shape).toHaveLength(6)
+  expect(g.items[1].shape).toEqual([
+    [0, 0],
+    [1, 1],
+  ])
+  expect(JSON.stringify(g)).not.toMatch(/Example Street|39\.72345|-89\.634567|data:image/)
+  await btn(page, 'Aerial').click()
+  await expect(btn(page, 'Aerial')).toHaveAttribute('aria-pressed', 'false')
+  await btn(page, '6 ft relief').click()
+  await expect(btn(page, '1 ft contours')).toHaveAttribute('aria-pressed', 'true')
+  await btn(page, '2D').click()
+  const canvas = page.locator('canvas')
+  const bounds = await canvas.boundingBox()
+  await canvas.click({ position: { x: bounds.width * 0.44, y: bounds.height * 0.43 } })
+  await expect(page.getByText(/Overture estimate/)).toBeVisible()
+  await page.getByLabel('Height (ft)').fill('24')
+  await btn(page, 'Apply changes').click()
+  await expect.poll(async () => (await workspace(page)).gardens[1].items[0].h).toBe(24)
+  await page.reload()
+  await expect(btn(page, 'Orchard')).toBeVisible()
+  await expect(btn(page, '6 ft relief')).toBeVisible()
+  await expect(btn(page, 'Aerial')).toHaveCount(0)
+  await title(page, 'Edit location and garden dimensions').click()
+  await expect(page.getByLabel('East–west (ft)')).toBeDisabled()
+  await btn(page, 'Trace more site features').click()
+  await page.locator('.survey-map').click({ position: { x: 60, y: 40 } })
+  await page.locator('.survey-map').click({ position: { x: 106, y: 80 } })
+  await btn(page, 'Save garden and add 1 feature').click()
+  await expect.poll(async () => (await workspace(page)).gardens[1].items).toHaveLength(3)
+  const updated = (await workspace(page)).gardens[1]
+  expect(updated.map).toEqual(g.map)
+  expect(updated.items[0].h).toBe(24)
+  expect(updated.items[2].source).toBe('Traced')
+})
+
+test('a failed lookup warns before saving and lets the gardener trace a missing diagonal fence', async ({
+  page,
+}) => {
+  await page.route('**/api/survey', (r) => r.fulfill({ status: 502, json: { error: 'Offline' } }))
+  await btn(page, 'My gardens').click()
+  await btn(page, 'New garden').click()
+  await page.getByLabel('Address', { exact: true }).fill('51.5021, -0.1421')
+  await title(page, 'Search address').click()
+  await btn(page, '51.5021, -0.1421').click()
+  await expect(page.getByText(/No structures found inside/)).toBeVisible()
+  await expect(btn(page, 'Create garden')).toBeDisabled()
+  await btn(page, 'Trace a fence on this area').click()
+  const map = page.locator('.map')
+  await map.click({ position: { x: 35, y: 65 } })
+  await map.click({ position: { x: 289, y: 338 } })
+  await page.getByRole('button', { name: /Create garden and add 1 feature/ }).click()
+  await expect.poll(async () => (await workspace(page))?.gardens[1]?.items[0]?.type).toBe('fence')
+  const line = (await workspace(page)).gardens[1].items[0]
+  expect(line.source).toBe('Traced')
+  expect(line.shape).toHaveLength(2)
+  expect(line.w).toBeGreaterThan(10)
+  expect(line.d).toBeGreaterThan(10)
 })

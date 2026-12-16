@@ -284,7 +284,8 @@ export const fixtures = [
   fixture('arch', 'Garden arch', 4, 1.8, 6, 'Build', 5),
   fixture('trellis', 'Trellis', 5, 0.25, 5),
   fixture('shed', 'Garden shed', 6, 5, 7, 'Build', 3),
-  fixture('house', 'Building', 12, 10, 10),
+  fixture('house', 'House / building', 30, 22, 14),
+  fixture('canopy', 'Tree', 10, 10, 18, 'Decor', 0),
   fixture('tree', 'Apple tree', 5, 5, 7, 'Decor', 0),
   fixture('rose', 'Rose bush', 2, 2, 2, 'Decor', 1),
   fixture('bench', 'Bench', 4, 1.6, 2.5, 'Decor', 4),
@@ -309,8 +310,14 @@ export type Item = {
   date?: string
   shade?: number
   material?: string
+  // Vertices are fractions of this item's bounding box so moving, rotating
+  // and resizing a mapped feature preserve its outline.
+  shape?: [number, number][]
+  source?: 'Overture' | 'Microsoft' | 'AI' | 'Traced'
 }
 export type Site = { name: string; lat: number; lon: number }
+export type Terrain = { size: number; feet: number[]; source: 'USGS 3DEP' | 'Mapzen' }
+export type SiteMap = { id: string; width: number; depth: number; terrain?: Terrain; aerial: boolean }
 export type Garden = {
   id: string
   name: string
@@ -318,6 +325,7 @@ export type Garden = {
   depth: number
   items: Item[]
   site?: Site
+  map?: SiteMap
   frost: string
   year: number
 }
@@ -365,6 +373,7 @@ export function makeItem(t: CatalogItem, p: Point, g: Garden): Item {
 export function updateItem(g: Garden, item: Item, rotate = false): Garden {
   const old = g.items.find((i) => i.id === item.id)!
   const next = locate(item, item, g)
+  if (rotate && item.shape) next.shape = item.shape.map(([x, y]) => [1 - y, x])
   const carrying = isBed(old) && (old.x !== next.x || old.y !== next.y || rotate)
   const items = g.items.map((i) => {
     if (i.id === next.id) return next
