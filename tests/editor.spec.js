@@ -350,7 +350,8 @@ test('a failed lookup warns before saving and lets the gardener trace a missing 
   await page.getByLabel('Address', { exact: true }).fill('51.5021, -0.1421')
   await title(page, 'Search address').click()
   await btn(page, '51.5021, -0.1421').click()
-  await expect(page.getByText(/No structures found inside/)).toBeVisible()
+  await expect(page.getByText(/The map lookup failed/)).toBeVisible()
+  await expect(page.getByText(/Offline/)).toBeVisible()
   await expect(btn(page, 'Create garden')).toBeDisabled()
   await btn(page, 'Trace a fence on this area').click()
   const map = page.locator('.map')
@@ -447,4 +448,91 @@ test('device location and pasted map pins need explicit selection and bypass add
   await expect(page.locator('.site-summary')).toBeVisible()
   expect(geocodes).toBe(0)
   expect(lookups).toBe(1)
+})
+
+async function startAddressSearch(page, query) {
+  await btn(page, 'My gardens').click()
+  await btn(page, 'New garden').click()
+  const address = page.getByLabel('Address', { exact: true })
+  await address.fill(query)
+  await title(page, 'Search address').click()
+  return address
+}
+
+test('address search reconnects after a gateway outage and shows results without retyping', async ({
+  page,
+}) => {
+  const query = '100 Main St, Example, TX'
+  const requests = []
+  let healthChecks = 0
+  await page.route('**/healthz', (r) => {
+    healthChecks++
+    expect(r.request().method()).toBe('GET')
+    expect(r.request().postData()).toBeNull()
+    return r.fulfill({ json: { ok: true } })
+  })
+  await page.route('**/api/geocode', (r) => {
+    requests.push(r.request().postDataJSON())
+    if (requests.length === 1)
+      return r.fulfill({ status: 503, contentType: 'text/html', body: '<h1>Server is starting</h1>' })
+    return r.fulfill({ json: { matches: [{ lat: 30, lon: -95, name: 'Example, TX', label: query }] } })
+  })
+  const input = await startAddressSearch(page, query)
+  await expect(btn(page, query)).toBeVisible()
+  expect(requests).toEqual([{ address: query }, { address: query }])
+  expect(healthChecks).toBe(1)
+  await expect(input).toHaveValue(query)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(query)
+})
+
+test('expired preview access offers sign-in and a retry while preserving the address', async ({ page }) => {
+  const query = '100 Main St, Example, TX'
+  let attempts = 0
+  await page.route('**/api/geocode', (r) => {
+    if (!attempts++)
+      return r.fulfill({ status: 401, contentType: 'text/html', body: '<h1>private gateway page</h1>' })
+    return r.fulfill({ json: { matches: [{ lat: 30, lon: -95, name: 'Example, TX', label: query }] } })
+  })
+  const input = await startAddressSearch(page, query)
+  await expect(page.getByRole('alert')).toContainText('HTTP 401')
+  await expect(page.getByRole('alert')).not.toContainText('private gateway page')
+  await expect(page.getByRole('link', { name: 'Reopen GardenPlanner' })).toHaveAttribute('target', '_blank')
+  await expect(input).toHaveValue(query)
+  expect(attempts).toBe(1)
+  await btn(page, 'Retry search').click()
+  await expect(btn(page, query)).toBeVisible()
+  expect(attempts).toBe(2)
+})
+
+test('request limits give a wait time and paid AI requests are never automatically repeated', async ({
+  page,
+}) => {
+  let searches = 0,
+    chats = 0
+  await page.route('**/api/geocode', (r) => {
+    searches++
+    return r.fulfill({
+      status: 429,
+      headers: { 'retry-after': '17' },
+      contentType: 'text/plain',
+      body: 'slow down',
+    })
+  })
+  await startAddressSearch(page, '100 Main St, Example, TX')
+  await expect(page.getByRole('alert')).toContainText('17 seconds')
+  await expect(btn(page, 'Retry search')).toHaveCount(0)
+  await title(page, 'Close').click()
+  await page.route('**/api/chat', (r) => {
+    chats++
+    return r.fulfill({ status: 504, contentType: 'text/html', body: 'timeout' })
+  })
+  await title(page, 'Settings').click()
+  await page.getByPlaceholder('Paste your key').fill('mock-key')
+  await btn(page, 'Save settings').click()
+  await btn(page, 'Ask AI').click()
+  await btn(page, 'Which plants tolerate shade?').click()
+  await expect(page.getByRole('alert')).toContainText('AI chat timed out')
+  expect(searches).toBe(1)
+  expect(chats).toBe(1)
 })

@@ -16,6 +16,7 @@ import { blank, fixtures, locate, makeItem, round, uid, year } from './model'
 import type { Item, Point, Site } from './model'
 import { changeYear } from './growing'
 import { errorText, request } from './client'
+import { ApiError } from './api'
 import {
   centered,
   frame,
@@ -99,7 +100,8 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
   const [draft, setDraft] = useState(() => (creating ? blank('Garden ' + (ws.gardens.length + 1)) : g))
   const [address, setAddress] = useState(''),
     [matches, setMatches] = useState<Match[]>([])
-  const [searchError, setSearchError] = useState('')
+  const [searchError, setSearchError] = useState<string | ApiError>('')
+  const [mapError, setMapError] = useState<string | ApiError>('')
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(''),
     [climate, setClimate] = useState('')
@@ -146,6 +148,7 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
     setFetching(false)
     setAugmenting(false)
     setApproximate('')
+    setMapError('')
     setSearchError('')
     setTracing(false)
     setPhoto('')
@@ -190,7 +193,7 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
           )
         setMatches(data.matches)
       } catch (e) {
-        setSearchError(errorText(e))
+        setSearchError(e instanceof ApiError ? e : errorText(e))
       }
     })
   }
@@ -256,7 +259,10 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
           }
         })
       }
-      const data = await request<Survey>('survey', args).catch(() => null)
+      const data = await request<Survey>('survey', args).catch((e) => {
+        setMapError(e instanceof ApiError ? e : errorText(e))
+        return null
+      })
       setSurvey(data ?? { features: [], terrain: null, coverage: { structures: false, land: false } })
     })
   }
@@ -505,7 +511,23 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
           </details>
         </div>
         <div ref={searchArea} className="search-results" aria-live="polite">
-          {searchError && <p role="alert">{searchError}</p>}
+          {searchError && (
+            <div className="address-error">
+              <p role="alert">{searchError instanceof ApiError ? searchError.message : searchError}</p>
+              {searchError instanceof ApiError && searchError.kind !== 'error' && (
+                <div className="row">
+                  {searchError.kind === 'session' && (
+                    <a href="/" target="_blank" rel="noreferrer">
+                      Reopen GardenPlanner
+                    </a>
+                  )}
+                  <button className="text" type="button" onClick={search}>
+                    Retry search
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {matches.length > 0 && (
             <div className="list">
               <div className="row">
@@ -741,7 +763,7 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
               </div>
             )}
             {fetching && <small>Checking aerial coverage…</small>}
-            {survey && (!hasHouse || !hasFence) && (
+            {survey && !mapError && (!hasHouse || !hasFence) && (
               <small>
                 {!hasHouse ? 'No building identified inside this area. ' : ''}
                 {!hasFence ? 'Fences are often missing from public maps. ' : ''}
@@ -750,7 +772,14 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
             )}
             {survey && (!survey.coverage.structures || !survey.coverage.land) && (
               <small>
-                Some map layers were unavailable.{' '}
+                {mapError instanceof ApiError
+                  ? mapError.message
+                  : mapError || 'Some map layers were unavailable.'}{' '}
+                {mapError instanceof ApiError && mapError.kind === 'session' && (
+                  <a href="/" target="_blank" rel="noreferrer">
+                    Reopen GardenPlanner
+                  </a>
+                )}{' '}
                 <button
                   className="text"
                   type="button"
@@ -898,8 +927,8 @@ export function SiteSettings({ panel, g, ws, change, commit, open, ai, user, set
             {failed && (
               <div className="warning">
                 <p>
-                  No structures found inside the selection. Reposition the map, add a plan or continue without
-                  structures.
+                  {mapError ? 'The map lookup failed.' : 'No structures found inside the selection.'}{' '}
+                  Reposition the map, add a plan or continue without structures.
                 </p>
                 <label className="skip">
                   <input type="checkbox" checked={skip} onChange={(e) => setSkip(e.target.checked)} />{' '}

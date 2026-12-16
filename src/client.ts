@@ -1,6 +1,7 @@
 import type { SupabaseClient, User } from '@supabase/supabase-js'
 import type { Workspace } from './model'
 import { initial } from './model'
+import { api, type Service } from './api'
 
 export let db: SupabaseClient | undefined
 let config: Promise<SupabaseClient | undefined> | undefined
@@ -8,9 +9,9 @@ export function configure() {
   return (config ??= loadConfig())
 }
 async function loadConfig(): Promise<SupabaseClient | undefined> {
-  const res = await fetch('/api/config')
-  if (!res.ok) throw Error('Could not load account settings. Refresh to try again.')
-  const { url, key } = await res.json()
+  const { url, key } = await api<{ url: string; key: string }>('config')
+  if (typeof url !== 'string' || typeof key !== 'string')
+    throw Error('Could not verify account settings. Refresh to try again.')
   if (url && key) {
     const { createClient } = await import('@supabase/supabase-js')
     db = createClient(url, key)
@@ -61,16 +62,9 @@ export const defaultModels = {
   Anthropic: 'claude-sonnet-4-6',
   OpenRouter: 'openai/gpt-4.1-mini',
 }
-export async function request<T>(path: string, body: object): Promise<T> {
+export async function request<T>(path: Exclude<Service, 'config'>, body: object): Promise<T> {
   const token = db ? (await db.auth.getSession()).data.session?.access_token : undefined
-  const res = await fetch('/api/' + path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
-    body: JSON.stringify(body),
-  })
-  const data = await res.json().catch(() => null)
-  if (!res.ok || !data) throw Error(data?.error || 'The service is unavailable. Please try again later.')
-  return data
+  return api<T>(path, body, token)
 }
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong. Try again.')
 export function download(name: string, content: string, type = 'text/plain') {

@@ -139,9 +139,9 @@ function matchesAddress(q, p) {
   return !city || places.includes(city)
 }
 
-async function photon(query, getJSON) {
+async function photon(query, getJSON, timeout) {
   const params = new URLSearchParams({ q: query, limit: '8', lang: 'en' })
-  const response = await getJSON('https://photon.komoot.io/api/?' + params, {}, 4500)
+  const response = await getJSON('https://photon.komoot.io/api/?' + params, {}, timeout)
   if (!Array.isArray(response?.features)) throw Error('Malformed geocoding result')
   return response.features.flatMap((f) => {
     const [lon, lat] = f?.geometry?.coordinates ?? []
@@ -185,7 +185,7 @@ async function photon(query, getJSON) {
 
 // The Census geocoder interpolates from street ranges and can locate homes
 // missing from OpenStreetMap. Its point often lies along the road.
-async function census(q, getJSON) {
+async function census(q, getJSON, timeout) {
   const params = new URLSearchParams({
     address: q.domestic.replace(/(\d{5})-\d{4}$/, '$1'),
     benchmark: 'Public_AR_Current',
@@ -194,7 +194,7 @@ async function census(q, getJSON) {
   const data = await getJSON(
     'https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?' + params,
     {},
-    4500,
+    timeout,
   )
   if (!Array.isArray(data?.result?.addressMatches)) throw Error('Malformed geocoding result')
   return data.result.addressMatches.flatMap((hit) => {
@@ -238,12 +238,34 @@ function results(candidates) {
   return { matches }
 }
 
+async function refine(findPoints, anchor, number, budget) {
+  const controller = new AbortController()
+  let timer
+  try {
+    const expired = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        resolve([])
+      }, budget)
+    })
+    return await Promise.race([findPoints(anchor, number, controller.signal), expired])
+  } catch {
+    return []
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function geocode(address, getJSON, findPoints = addressPoints) {
   const q = parse(address)
   if (!q.query || /^https?:\/\//i.test(q.query))
     throw new ServiceError('Enter an address or the latitude and longitude from a map pin.')
   const unavailable = 'Address search is temporarily unavailable. Try again or paste a map pin.'
-  const first = await photon(q.query, getJSON).catch(() => null)
+  // Keep the complete search within one budget even when several upstream
+  // services are slow. Leave time for a US fallback if Photon stalls.
+  const deadline = Date.now() + 8500
+  const remaining = () => Math.max(0, deadline - Date.now())
+  const first = await photon(q.query, getJSON, q.number ? 3000 : 4500).catch(() => null)
   const candidates = first ?? []
   if (!q.number) {
     if (!first) throw new ServiceError(unavailable)
@@ -257,17 +279,20 @@ export async function geocode(address, getJSON, findPoints = addressPoints) {
     q.us ||
     candidates[0]?.country === 'US' ||
     (!candidates.length && q.zip && /\b(st|ln|ave|rd|ct|pl|blvd|dr|hwy|pkwy|cir|trl)\b/.test(q.line))
-  const estimated = usa ? await census(q, getJSON).catch(() => null) : []
+  const estimated = usa ? await census(q, getJSON, Math.min(3600, remaining())).catch(() => null) : []
   // A street search can still supply a map center even where house
   // numbers are absent. Never present a neighbor's number as a result.
   let street = nearby.find((p) => !p.number)
-  if (!estimated?.length && !street && first) {
-    const streets = await photon(q.rest, getJSON).catch(() => [])
+  if (!estimated?.length && !street && first && remaining() > 300) {
+    const streets = await photon(q.rest, getJSON, Math.min(2500, remaining())).catch(() => [])
     street = streets.find((p) => matchesAddress(q, p) && !p.number)
   }
   const anchor = estimated?.[0] ?? street ?? nearby[0]
   if (anchor) {
-    const points = await findPoints(anchor, q.number).catch(() => [])
+    // Point refinement is optional. An archive or index download must never
+    // hold a usable street range open until the preview times out.
+    const budget = Math.min(remaining(), estimated?.length ? 1800 : 2600)
+    const points = budget > 100 ? await refine(findPoints, anchor, q.number, budget) : []
     const precise = points.filter(
       (p) =>
         String(p.number).toLowerCase() === q.number.toLowerCase() &&
@@ -285,6 +310,6 @@ export async function geocode(address, getJSON, findPoints = addressPoints) {
         },
       ])
   }
-  if (!first && (!usa || !estimated)) throw new ServiceError(unavailable)
+  if (!first || estimated === null) throw new ServiceError(unavailable)
   return { matches: [] }
 }

@@ -46,13 +46,24 @@ export function installApi(app, dev) {
     next()
   })
   app.get('/api/config', (_, res) => res.json({ url, key }))
-  app.get('/healthz', (_, res) => res.json({ ok: true }))
+  app.get('/healthz', (_, res) => res.set('Cache-Control', 'no-store').json({ ok: true }))
   app.use(
     '/api',
-    rateLimit({ windowMs: 60000, limit: 60, standardHeaders: true, legacyHeaders: false }),
+    rateLimit({
+      windowMs: 60000,
+      limit: 60,
+      standardHeaders: true,
+      legacyHeaders: false,
+      message: { error: 'The request limit was reached. Wait a minute before trying again.' },
+    }),
     async (req, res, next) => {
-      if (req.method !== 'POST' || !req.is('application/json') || req.get('sec-fetch-site') === 'cross-site')
-        return res.sendStatus(403)
+      if (req.get('sec-fetch-site') === 'cross-site')
+        return res
+          .status(403)
+          .json({ error: 'Open GardenPlanner in its own tab before sending this request.' })
+      if (req.method !== 'POST')
+        return res.set('Allow', 'POST').status(405).json({ error: 'This request requires POST.' })
+      if (!req.is('application/json')) return res.status(415).json({ error: 'This request requires JSON.' })
       if (db) {
         const token = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
         if (!token || !(await db.auth.getUser(token)).data.user)
@@ -94,7 +105,9 @@ export function installApi(app, dev) {
   )
   aiRoutes(route, getJSON)
   siteRoutes(route, getJSON, coords)
-  app.use('/api', (_, res) => res.sendStatus(404))
+  app.use('/api', (_, res) =>
+    res.status(404).json({ error: 'This feature is unavailable in this version. Refresh the app.' }),
+  )
   app.use('/api', (err, _req, res, _next) =>
     res.status(err.status === 413 ? 413 : 400).json({ error: 'The request could not be processed.' }),
   )

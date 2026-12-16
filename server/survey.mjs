@@ -83,15 +83,16 @@ function vectorTile(data) {
 
 // Query only the tile containing the best available street or address
 // estimate. Match the number locally, never send the search to tile storage.
-export async function addressPoints(anchor, number) {
-  const signal = timeout(3000)
+export async function addressPoints(anchor, number, signal = timeout(3000)) {
   const [{ addresses }] = await archives()
+  signal.throwIfAborted()
   const z = (await addresses.getHeader()).maxZoom
+  signal.throwIfAborted()
   const { x, y } = tileSpace({ ...anchor, span: 0 }, z)
   const i = Math.floor(x),
     j = Math.floor(y)
   const raw = await addresses.getZxy(z, i, j, signal)
-  if (!raw) return []
+  if (!raw || signal.aborted) return []
   const layer = vectorTile(raw.data).layers.address
   if (!layer || layer.length > 120000) return []
   const points = []

@@ -185,3 +185,14 @@ test('coordinates and map pins are parsed locally without forwarding URLs, and m
   assert.throws(() => readPin('91, -100'), /latitude/)
   assert.equal(readPin(query), undefined)
 })
+
+test('a stalled address tile does not swallow an available Census result', async () => {
+  let signal
+  const { matches } = await geocode(query, respond([wrong], census()), (_anchor, _number, current) => {
+    signal = current
+    return new Promise(() => {})
+  })
+  assert.ok(signal.aborted)
+  assert.equal(matches[0]?.source, 'U.S. Census')
+  assert.equal(matches[0]?.approximate, true)
+})
